@@ -2,19 +2,29 @@ package bomba;
 
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.PlayerInfo;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.GameType;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 
 public class BombaScreen extends Screen {
     static final String[] TABS = {"Gracze", "Atak", "Historia", "Ustawienia", "Motywy", "Profil"};
-    static final String[] THEMES = {"Ciemny", "Czerwony", "Niebieski", "Zielony"};
-    static final int[] COLORS = {0xE0202020, 0xE0551111, 0xE0112255, 0xE0114422};
+    static final String[] THEME_NAMES = {"Turkus", "Fiolet", "Czerwień", "Niebieski", "Pomarańcz", "Różowy", "Złoty", "Limonka"};
+    static final int[] ACCENT = {0xFF2EC4A6, 0xFF8855DD, 0xFFDD4444, 0xFF3366CC, 0xFFDD7722, 0xFFDD4488, 0xFFDDAA22, 0xFF88CC33};
+    static final int[] PANEL = {0xFF123331, 0xFF26193A, 0xFF331414, 0xFF14233B, 0xFF3B2412, 0xFF3B1428, 0xFF3B3012, 0xFF263B14};
+    static final String SIGNATURE = "by Bezio";
     static int tab = 0, page = 0;
     static String target = null;
+    static String search = "";
+    static String popupTarget = null;
+    static final Map<String, Long> cooldownUntil = new HashMap<>();
+    static final long START_TIME = System.currentTimeMillis();
     private final List<String> lines = new ArrayList<>();
 
     public BombaScreen() { super(Component.literal("Bomba Mod")); }
@@ -31,14 +41,14 @@ public class BombaScreen extends Screen {
     @Override
     protected void init() {
         lines.clear();
-        int left = width / 2 - 150;
+        int left = width / 2 - 170;
         for (int i = 0; i < TABS.length; i++) {
             int n = i;
             button((tab == i ? "> " : "") + TABS[i], left, height / 2 - 60 + i * 22, 70,
-                () -> { tab = n; rebuildWidgets(); });
+                () -> { tab = n; page = 0; popupTarget = null; rebuildWidgets(); });
         }
         switch (tab) {
-            case 0 -> players();
+            case 0 -> { if (popupTarget != null) popup(); else players(); }
             case 1 -> attack();
             case 2 -> {
                 List<String> h = Config.history;
@@ -48,17 +58,29 @@ public class BombaScreen extends Screen {
             case 3 -> {
                 row(0, "Siła wybuchu: " + Config.power, () -> change(() -> Config.power = Config.power % 10 + 1));
                 row(1, "Zapalnik: " + Config.fuse / 20 + " s", () -> change(() -> Config.fuse = Config.fuse % 100 + 20));
+                row(2, "Przezroczystość panelu: " + Config.opacity + "%",
+                    () -> change(() -> Config.opacity = Config.opacity >= 100 ? 40 : Config.opacity + 10));
+                row(3, (Config.rounded ? "Zaokrąglone rogi: WŁ" : "Zaokrąglone rogi: WYŁ"),
+                    () -> change(() -> Config.rounded = !Config.rounded));
             }
             case 4 -> {
-                for (int i = 0; i < THEMES.length; i++) {
+                for (int i = 0; i < THEME_NAMES.length; i++) {
                     int n = i;
-                    row(i, (Config.theme == i ? "✔ " : "") + THEMES[i], () -> change(() -> Config.theme = n));
+                    int col = (i % 2 == 0) ? 0 : 1;
+                    int r = i / 2;
+                    button((Config.theme == i ? "✔ " : "") + THEME_NAMES[i],
+                        width / 2 - 70 + col * 110, height / 2 - 60 + r * 22, 100,
+                        () -> change(() -> Config.theme = n));
                 }
             }
             default -> {
+                long secs = (System.currentTimeMillis() - START_TIME) / 1000;
                 lines.add("Nick: " + minecraft.getUser().getName());
                 lines.add("Ataki w tej sesji: " + Config.history.size());
+                lines.add("Czas sesji: " + (secs / 60) + ":" + String.format("%02d", secs % 60));
                 lines.add("Wybrany cel: " + (target == null ? "brak" : target));
+                lines.add("");
+                lines.add("BombaMod v1.1 - licencja MIT");
             }
         }
     }
@@ -69,18 +91,64 @@ public class BombaScreen extends Screen {
         rebuildWidgets();
     }
 
+    // Dane poniżej to wyłącznie to, co gra standardowo udostępnia klientowi:
+    // nick, tryb gry z listy graczy (tab list), skórka i odległość do widocznych graczy.
+    // Nie czyta ekwipunku ani żadnych prywatnych danych innych graczy.
     private void players() {
-        List<String> names = new ArrayList<>();
-        for (PlayerInfo p : minecraft.getConnection().getOnlinePlayers()) names.add(p.getProfile().getName());
-        Collections.sort(names);
+        List<PlayerInfo> all = new ArrayList<>(minecraft.getConnection().getOnlinePlayers());
+        all.sort(Comparator.comparing(p -> p.getProfile().getName()));
+        List<PlayerInfo> names = new ArrayList<>();
+        for (PlayerInfo p : all) {
+            if (search.isEmpty() || p.getProfile().getName().toLowerCase().contains(search.toLowerCase()))
+                names.add(p);
+        }
+        EditBox searchBox = new EditBox(font, width / 2 + 100, height / 2 - 60, 150, 18, Component.literal("Szukaj"));
+        searchBox.setValue(search);
+        searchBox.setHint(Component.literal("Wyszukaj gracza..."));
+        searchBox.setResponder(s -> search = s);
+        addRenderableWidget(searchBox);
+
         if (page * 5 >= names.size()) page = 0;
         int end = Math.min(names.size(), page * 5 + 5);
         for (int i = page * 5; i < end; i++) {
-            String name = names.get(i);
-            row(i - page * 5, (name.equals(target) ? "✔ " : "") + name,
-                () -> { target = name; rebuildWidgets(); });
+            PlayerInfo info = names.get(i);
+            String name = info.getProfile().getName();
+            String extra = "";
+            Player entity = minecraft.level == null ? null : minecraft.level.getPlayerByUUID(info.getProfile().getId());
+            if (entity != null && minecraft.player != null) {
+                double d = minecraft.player.distanceTo(entity);
+                extra = " (" + Math.round(d) + "m)";
+            }
+            GameType gm = info.getGameMode();
+            if (gm != null) extra += " [" + gameModeName(gm) + "]";
+            button(name + extra, width / 2 + 100, height / 2 - 36 + (i - page * 5) * 22, 150,
+                () -> { popupTarget = name; rebuildWidgets(); });
         }
-        if (names.size() > 5) row(5, "Następna strona", () -> { page++; rebuildWidgets(); });
+        if (names.isEmpty()) lines.add("Brak graczy");
+        if (names.size() > 5) {
+            button("<", width / 2 + 100, height / 2 + 76, 30, () -> { if (page > 0) { page--; rebuildWidgets(); } });
+            button(">", width / 2 + 220, height / 2 + 76, 30, () -> { if ((page + 1) * 5 < names.size()) { page++; rebuildWidgets(); } });
+        }
+    }
+
+    private void popup() {
+        button("Bomba", width / 2 + 80, height / 2 - 10, 160, () -> {
+            long now = System.currentTimeMillis();
+            if (cooldownUntil.getOrDefault(popupTarget, 0L) <= now) {
+                strikeSingle(popupTarget);
+                cooldownUntil.put(popupTarget, now + 60000);
+            }
+        });
+        button("Wstecz", width / 2 + 80, height / 2 + 40, 160, () -> { popupTarget = null; rebuildWidgets(); });
+    }
+
+    private String gameModeName(GameType gm) {
+        return switch (gm) {
+            case SURVIVAL -> "Przetrwanie";
+            case CREATIVE -> "Kreatywny";
+            case ADVENTURE -> "Przygodowy";
+            case SPECTATOR -> "Obserwator";
+        };
     }
 
     private void attack() {
@@ -89,35 +157,76 @@ public class BombaScreen extends Screen {
             return;
         }
         lines.add("Cel: " + target);
-        row(1, "Bomba", () -> strike("Bomba", 1));
-        row(2, "Potrójna bomba", () -> strike("Potrójna bomba", 3));
-        row(3, "Deszcz bomb", () -> strike("Deszcz bomb", 10));
+        row(1, "Bomba", () -> strikeSingle(target));
+        row(2, "Potrójna bomba", () -> strike(target, "Potrójna bomba", 3));
+        row(3, "Deszcz bomb", () -> strike(target, "Deszcz bomb", 10));
     }
 
-    private void strike(String type, int count) {
+    private void strikeSingle(String who) { strike(who, "Bomba", 1); }
+
+    private void strike(String who, String type, int count) {
         // Komendy sprawdza serwer: bez uprawnień operatora nic się nie stanie
         for (int i = 0; i < count; i++) {
             int dx = count == 1 ? 0 : (int) (Math.random() * 7) - 3;
             int dz = count == 1 ? 0 : (int) (Math.random() * 7) - 3;
-            minecraft.getConnection().sendCommand("execute at " + target + " run summon tnt ~" + dx
+            minecraft.getConnection().sendCommand("execute at " + who + " run summon tnt ~" + dx
                 + " ~8 ~" + dz + " {fuse:" + Config.fuse + ",explosion_power:" + Config.power + "f}");
         }
         String time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"));
-        Config.history.add(time + " " + type + " -> " + target);
+        Config.history.add(time + " " + type + " -> " + who);
+    }
+
+    private int withAlpha(int argb, int pct) {
+        int a = (int) (255 * (pct / 100f));
+        return (a << 24) | (argb & 0x00FFFFFF);
     }
 
     @Override
     public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float delta) {
         super.renderBackground(g, mouseX, mouseY, delta);
-        g.fill(width / 2 - 160, height / 2 - 90, width / 2 + 140, height / 2 + 85, COLORS[Math.floorMod(Config.theme, COLORS.length)]);
+        int t = Math.floorMod(Config.theme, ACCENT.length);
+        int x1 = width / 2 - 180, y1 = height / 2 - 90, x2 = width / 2 + 280, y2 = height / 2 + 100;
+        int panelColor = withAlpha(PANEL[t], Config.opacity);
+        int cut = Config.rounded ? 6 : 0;
+
+        g.fill(x1 + cut, y1, x2 - cut, y2, panelColor);
+        g.fill(x1, y1 + cut, x2, y2 - cut, panelColor);
+
+        g.fill(x1 + cut, y1, x2 - cut, y1 + 2, ACCENT[t]);
+        g.fill(x1 + cut, y2 - 2, x2 - cut, y2, ACCENT[t]);
+        g.fill(x1, y1 + cut, x1 + 2, y2 - cut, ACCENT[t]);
+        g.fill(x2 - 2, y1 + cut, x2, y2 - cut, ACCENT[t]);
+        g.fill(x1 + 160, y1 + cut, x1 + 162, y2 - cut, ACCENT[t]);
     }
 
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
         super.render(g, mouseX, mouseY, delta);
-        g.drawCenteredString(font, "BOMBA MOD - " + TABS[tab], width / 2 - 10, height / 2 - 80, 0xFFFFFF);
+        g.drawCenteredString(font, "BOMBA MOD - " + TABS[tab], width / 2 + 50, height / 2 - 80, 0xFFFFFF);
         for (int i = 0; i < lines.size(); i++)
-            g.drawString(font, lines.get(i), width / 2 - 70, height / 2 - 56 + i * 14, 0xFFFFFF);
+            g.drawString(font, lines.get(i), width / 2 + 100, height / 2 - 56 + i * 14, 0xFFFFFF);
+
+        g.drawString(font, SIGNATURE, width / 2 - 170, height / 2 + 88, 0xAAAAAA);
+
+        if (tab == 0 && popupTarget != null) {
+            PlayerInfo info = minecraft.getConnection().getPlayerInfo(popupTarget);
+            int cx = width / 2 + 160, cy = height / 2 - 55;
+            if (info != null) {
+                ResourceLocation skin = info.getSkin().texture();
+                g.pose().pushPose();
+                g.pose().translate(cx - 16, cy - 16, 0);
+                g.pose().scale(2f, 2f, 1f);
+                g.blit(skin, 0, 0, 8, 8, 8, 8, 64, 64);
+                g.blit(skin, 0, 0, 40, 8, 8, 8, 64, 64);
+                g.pose().popPose();
+            }
+            g.drawCenteredString(font, popupTarget, cx, cy + 20, 0xFFFFFF);
+            g.drawCenteredString(font, "Wybierz akcję", cx, cy + 32, 0xAAAAAA);
+            long rem = cooldownUntil.getOrDefault(popupTarget, 0L) - System.currentTimeMillis();
+            if (rem > 0) {
+                g.drawCenteredString(font, "Atak na " + (rem / 1000 + 1) + " s", cx, cy + 68, 0xFF8888);
+            }
+        }
     }
 
     @Override
