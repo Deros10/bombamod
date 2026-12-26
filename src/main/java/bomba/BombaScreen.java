@@ -36,7 +36,7 @@ public class BombaScreen extends Screen {
     private boolean hasMap = false;
 
     private record Zone(int x, int y, int w, int h, Runnable action) {
-        boolean hit(double mx, double my) { return mx >= x && mx - x - w != 0 && (mx - x) >= 0 && (x + w) > mx && my >= y && (y + h) > my; }
+        boolean hit(double mx, double my) { return mx >= x && (x + w) > mx && my >= y && (y + h) > my; }
     }
 
     private record PlayerCard(int x, int y, int w, int h, PlayerInfo info, String extra) { }
@@ -218,3 +218,4 @@ public class BombaScreen extends Screen {
                 rebuildWidgets();
             });
         }
+        if (matching.isEmpty()) lines.add("Brak graczy");
