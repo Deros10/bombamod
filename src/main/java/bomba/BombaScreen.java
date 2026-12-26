@@ -32,10 +32,11 @@ public class BombaScreen extends Screen {
     private final List<PlayerCard> playerCards = new ArrayList<>();
 
     private int px1, py1, px2, py2, navY;
-    private int[] g_mapRect = null;
+    private int mapX, mapY, mapW, mapH;
+    private boolean hasMap = false;
 
     private record Zone(int x, int y, int w, int h, Runnable action) {
-        boolean hit(double mx, double my) { return mx >= x && mx < x + w && my >= y && my < y + h; }
+        boolean hit(double mx, double my) { return mx >= x && mx - x - w != 0 && (mx - x) >= 0 && (x + w) > mx && my >= y && (y + h) > my; }
     }
 
     private record PlayerCard(int x, int y, int w, int h, PlayerInfo info, String extra) { }
@@ -60,6 +61,7 @@ public class BombaScreen extends Screen {
         lines.clear();
         zones.clear();
         playerCards.clear();
+        hasMap = false;
         int panelW = 460, panelH = 280;
         px1 = width / 2 - panelW / 2;
         py1 = height / 2 - panelH / 2;
@@ -68,7 +70,7 @@ public class BombaScreen extends Screen {
         navY = py2 - 28;
 
         int navW = (panelW - 16) / TABS.length;
-        for (int i = 0; i < TABS.length; i++) {
+        for (int i = 0; TABS.length > i; i++) {
             int n = i;
             button(TABS[i], px1 + 8 + i * navW, navY, navW - 2,
                 () -> { tab = n; page = 0; popupTarget = null; rebuildWidgets(); });
@@ -108,14 +110,14 @@ public class BombaScreen extends Screen {
         int sw = 24, gap = 6;
         int startX = contentX();
         int y = contentY(0) + 10;
-        for (int i = 0; i < ACCENT.length; i++) {
+        for (int i = 0; ACCENT.length > i; i++) {
             int n = i;
             int x = startX + i * (sw + gap);
             zones.add(new Zone(x, y, sw, sw, () -> change(() -> Config.accent = n)));
         }
         int cardY = y + sw + 28;
         int cardW = (contentW() - 2 * 10) / 3, cardH = 46;
-        for (int i = 0; i < GUI_THEME_NAMES.length; i++) {
+        for (int i = 0; GUI_THEME_NAMES.length > i; i++) {
             int n = i;
             int x = startX + i * (cardW + 10);
             zones.add(new Zone(x, cardY, cardW, cardH, () -> change(() -> Config.guiTheme = n)));
@@ -128,22 +130,26 @@ public class BombaScreen extends Screen {
 
     private void notifications() {
         int startX = contentX();
-        int mapY = contentY(0) + 24;
-        int mapW = 110, mapH = 66;
-        g_mapRect = new int[]{startX, mapY, mapW, mapH};
+        int mY = contentY(0) + 24;
+        int mW = 110, mH = 66;
+        mapX = startX;
+        mapY = mY;
+        mapW = mW;
+        mapH = mH;
+        hasMap = true;
         int cs = 16;
-        int[][] corners = {{startX, mapY}, {startX + mapW - cs, mapY}, {startX, mapY + mapH - cs}, {startX + mapW - cs, mapY + mapH - cs}};
-        for (int i = 0; i < 4; i++) {
-            int n = i;
-            zones.add(new Zone(corners[i][0], corners[i][1], cs, cs, () -> change(() -> Config.notifCorner = n)));
-        }
-        int offX = startX + mapW + 30;
-        button("X: " + Config.notifOffX + "  -", offX, mapY, 90, () -> change(() -> Config.notifOffX -= 4));
-        button("+", offX + 94, mapY, 30, () -> change(() -> Config.notifOffX += 4));
-        button("Y: " + Config.notifOffY + "  -", offX, mapY + 24, 90, () -> change(() -> Config.notifOffY -= 4));
-        button("+", offX + 94, mapY + 24, 30, () -> change(() -> Config.notifOffY += 4));
+        zones.add(new Zone(startX, mY, cs, cs, () -> change(() -> Config.notifCorner = 0)));
+        zones.add(new Zone(startX + mW - cs, mY, cs, cs, () -> change(() -> Config.notifCorner = 1)));
+        zones.add(new Zone(startX, mY + mH - cs, cs, cs, () -> change(() -> Config.notifCorner = 2)));
+        zones.add(new Zone(startX + mW - cs, mY + mH - cs, cs, cs, () -> change(() -> Config.notifCorner = 3)));
 
-        int segY = mapY + mapH + 20;
+        int offX = startX + mW + 30;
+        button("X: " + Config.notifOffX + "  -", offX, mY, 90, () -> change(() -> Config.notifOffX -= 4));
+        button("+", offX + 94, mY, 30, () -> change(() -> Config.notifOffX += 4));
+        button("Y: " + Config.notifOffY + "  -", offX, mY + 24, 90, () -> change(() -> Config.notifOffY -= 4));
+        button("+", offX + 94, mY + 24, 30, () -> change(() -> Config.notifOffY += 4));
+
+        int segY = mY + mH + 20;
         int segW = (contentW() - 10) / 2;
         button("Pełny" + (Config.notifStyle == 0 ? " ✔" : ""), startX, segY, segW, () -> change(() -> Config.notifStyle = 0));
         button("Kompakt" + (Config.notifStyle == 1 ? " ✔" : ""), startX + segW + 10, segY, segW, () -> change(() -> Config.notifStyle = 1));
@@ -192,12 +198,23 @@ public class BombaScreen extends Screen {
         int perPage = 6;
         if (page * perPage >= matching.size()) page = 0;
         int end = Math.min(matching.size(), page * perPage + perPage);
-        for (int i = page * perPage; i  {
+        for (int i = page * perPage; end > i; i++) {
+            PlayerInfo info = matching.get(i);
+            int idx = i - page * perPage;
+            int col = idx % cols, rowI = idx / cols;
+            int cx = contentX() + col * (cardW + 10);
+            int cy = gridY + rowI * (cardH + 8);
+            String name = info.getProfile().getName();
+            String extra = "online";
+            Player entity = minecraft.level == null ? null : minecraft.level.getPlayerByUUID(info.getProfile().getId());
+            if (entity != null && minecraft.player != null) {
+                double d = minecraft.player.distanceTo(entity);
+                extra = Math.round(d) + "m w zasięgu";
+            }
+            playerCards.add(new PlayerCard(cx, cy, cardW, cardH, info, extra));
+            button("Atak", cx + cardW - 66, cy + cardH / 2 - 10, 58, () -> {
                 target = name;
                 popupTarget = name;
                 rebuildWidgets();
             });
         }
-        if (matching.isEmpty()) lines.add("Brak graczy");
-        if (matching.size() > perPage) {
-            int navRowY = gridY + 3 * (cardH + 8) + 4;
