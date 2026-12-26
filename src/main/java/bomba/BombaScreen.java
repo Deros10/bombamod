@@ -6,6 +6,7 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.PlayerInfo;
 import net.minecraft.network.chat.Component;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.GameType;
@@ -216,8 +217,8 @@ public class BombaScreen extends Screen {
                 g.pose().pushPose();
                 g.pose().translate(cx - 16, cy - 16, 0);
                 g.pose().scale(2f, 2f, 1f);
-                g.blit(skin, 0, 0, 8, 8, 8, 8, 64, 64);
-                g.blit(skin, 0, 0, 40, 8, 8, 8, 64, 64);
+                g.blit(RenderType::guiTextured, skin, 0, 0, 8f, 8f, 8, 8, 64, 64);
+                g.blit(RenderType::guiTextured, skin, 0, 0, 40f, 8f, 8, 8, 64, 64);
                 g.pose().popPose();
             }
             g.drawCenteredString(font, popupTarget, cx, cy + 20, 0xFFFFFF);
