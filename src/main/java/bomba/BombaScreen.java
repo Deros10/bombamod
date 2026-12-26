@@ -32,6 +32,7 @@ public class BombaScreen extends Screen {
     private final List<PlayerCard> playerCards = new ArrayList<>();
 
     private int px1, py1, px2, py2, navY;
+    private int[] g_mapRect = null;
 
     private record Zone(int x, int y, int w, int h, Runnable action) {
         boolean hit(double mx, double my) { return mx >= x && mx < x + w && my >= y && my < y + h; }
@@ -148,11 +149,10 @@ public class BombaScreen extends Screen {
         button("Kompakt" + (Config.notifStyle == 1 ? " ✔" : ""), startX + segW + 10, segY, segW, () -> change(() -> Config.notifStyle = 1));
     }
 
-    private int[] g_mapRect = null;
-
     private void profile() {
         long secs = (System.currentTimeMillis() - START_TIME) / 1000;
-        lines.add("Nick: " + minecraft.getUser().getName());
+        String userName = (minecraft != null && minecraft.getUser() != null) ? minecraft.getUser().getName() : "Nieznany";
+        lines.add("Nick: " + userName);
         lines.add("Ataki w tej sesji: " + Config.history.size());
         lines.add("Czas sesji: " + (secs / 60) + ":" + String.format("%02d", secs % 60));
         lines.add("Wybrany cel: " + (target == null ? "brak" : target));
@@ -160,13 +160,13 @@ public class BombaScreen extends Screen {
         lines.add("BombaMod v1.3 - licencja MIT");
     }
 
-    // Dane poniżej to wyłącznie to, co gra standardowo udostępnia klientowi:
-    // nick, tryb gry z listy graczy (tab list), skórka i odległość do widocznych graczy.
-    // Nie czyta ekwipunku ani żadnych prywatnych danych innych graczy. Brak przycisku
-    // wyciągającego adresy IP - celowo, patrz zakładka Atak -> popup "Bomba".
     private void players() {
+        if (minecraft == null || minecraft.getConnection() == null) {
+            lines.add("Brak połączenia z serwerem");
+            return;
+        }
         List<PlayerInfo> all = new ArrayList<>(minecraft.getConnection().getOnlinePlayers());
-        all.sort(Comparator.comparing(p -> p.getProfile().getName()));
+        all.sort(Comparator.comparing(p -> p.getProfile().getName(), String.CASE_INSENSITIVE_ORDER));
         List<PlayerInfo> matching = new ArrayList<>();
         for (PlayerInfo p : all) {
             if (search.isEmpty() || p.getProfile().getName().toLowerCase().contains(search.toLowerCase()))
@@ -176,8 +176,15 @@ public class BombaScreen extends Screen {
         EditBox searchBox = new EditBox(font, contentX(), barY, contentW() - 70, 18, Component.literal("Szukaj"));
         searchBox.setValue(search);
         searchBox.setHint(Component.literal("Filtruj graczy..."));
-        searchBox.setResponder(s -> search = s);
+        searchBox.setResponder(s -> {
+            if (!search.equals(s)) {
+                search = s;
+                page = 0;
+                rebuildWidgets();
+            }
+        });
         addRenderableWidget(searchBox);
+        setInitialFocus(searchBox);
         lines.add(matching.size() + "/" + all.size());
 
         int gridY = barY + 28;
@@ -185,193 +192,12 @@ public class BombaScreen extends Screen {
         int perPage = 6;
         if (page * perPage >= matching.size()) page = 0;
         int end = Math.min(matching.size(), page * perPage + perPage);
-        for (int i = page * perPage; i < end; i++) {
-            PlayerInfo info = matching.get(i);
-            int idx = i - page * perPage;
-            int col = idx % cols, rowI = idx / cols;
-            int cx = contentX() + col * (cardW + 10);
-            int cy = gridY + rowI * (cardH + 8);
-            String name = info.getProfile().getName();
-            String extra = "online";
-            Player entity = minecraft.level == null ? null : minecraft.level.getPlayerByUUID(info.getProfile().getId());
-            if (entity != null && minecraft.player != null) {
-                double d = minecraft.player.distanceTo(entity);
-                extra = Math.round(d) + "m w zasięgu";
-            }
-            playerCards.add(new PlayerCard(cx, cy, cardW, cardH, info, extra));
-            button("Atak", cx + cardW - 66, cy + cardH / 2 - 9, 58, () -> { popupTarget = name; rebuildWidgets(); });
+        for (int i = page * perPage; i  {
+                target = name;
+                popupTarget = name;
+                rebuildWidgets();
+            });
         }
         if (matching.isEmpty()) lines.add("Brak graczy");
         if (matching.size() > perPage) {
             int navRowY = gridY + 3 * (cardH + 8) + 4;
-            button("<", contentX(), navRowY, 40, () -> { if (page > 0) { page--; rebuildWidgets(); } });
-            button(">", contentX() + contentW() - 40, navRowY, 40, () -> { if ((page + 1) * perPage < matching.size()) { page++; rebuildWidgets(); } });
-        }
-    }
-
-    private void popup() {
-        row(1, "Bomba", () -> {
-            long now = System.currentTimeMillis();
-            if (cooldownUntil.getOrDefault(popupTarget, 0L) <= now) {
-                strikeSingle(popupTarget);
-                cooldownUntil.put(popupTarget, now + 60000);
-            }
-        });
-        row(2, "Wstecz", () -> { popupTarget = null; rebuildWidgets(); });
-    }
-
-    private String gameModeName(GameType gm) {
-        return switch (gm) {
-            case SURVIVAL -> "Przetrwanie";
-            case CREATIVE -> "Kreatywny";
-            case ADVENTURE -> "Przygodowy";
-            case SPECTATOR -> "Obserwator";
-        };
-    }
-
-    private void attack() {
-        if (target == null) {
-            lines.add("Najpierw wybierz gracza w zakładce Gracze");
-            return;
-        }
-        lines.add("Cel: " + target);
-        row(1, "Bomba", () -> strikeSingle(target));
-        row(2, "Potrójna bomba", () -> strike(target, "Potrójna bomba", 3));
-        row(3, "Deszcz bomb", () -> strike(target, "Deszcz bomb", 10));
-    }
-
-    private void strikeSingle(String who) { strike(who, "Bomba", 1); }
-
-    private void strike(String who, String type, int count) {
-        // Komendy sprawdza serwer: bez uprawnień operatora nic się nie stanie
-        for (int i = 0; i < count; i++) {
-            int dx = count == 1 ? 0 : (int) (Math.random() * 7) - 3;
-            int dz = count == 1 ? 0 : (int) (Math.random() * 7) - 3;
-            minecraft.getConnection().sendCommand("execute at " + who + " run summon tnt ~" + dx
-                + " ~8 ~" + dz + " {fuse:" + Config.fuse + ",explosion_power:" + Config.power + "f}");
-        }
-        String time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"));
-        Config.history.add(time + " " + type + " -> " + who);
-    }
-
-    private int withAlpha(int argb, int pct) {
-        int a = (int) (255 * (pct / 100f));
-        return (a << 24) | (argb & 0x00FFFFFF);
-    }
-
-    @Override
-    public boolean mouseClicked(double mx, double my, int button) {
-        if (super.mouseClicked(mx, my, button)) return true;
-        for (Zone z : zones) {
-            if (z.hit(mx, my)) { z.action.run(); rebuildWidgets(); return true; }
-        }
-        return false;
-    }
-
-    @Override
-    public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float delta) {
-        super.renderBackground(g, mouseX, mouseY, delta);
-        int accent = ACCENT[Math.floorMod(Config.accent, ACCENT.length)];
-        int panelColor = withAlpha(GUI_THEME_TINT[Math.floorMod(Config.guiTheme, GUI_THEME_TINT.length)], Config.opacity);
-        int cut = Config.rounded ? 6 : 0;
-
-        g.fill(px1 + cut, py1, px2 - cut, py2, panelColor);
-        g.fill(px1, py1 + cut, px2, py2 - cut, panelColor);
-
-        g.fill(px1 + cut, py1, px2 - cut, py1 + 2, accent);
-        g.fill(px1 + cut, navY - 2, px2 - cut, navY, accent);
-        g.fill(px1, py1 + cut, px1 + 2, py2 - cut, accent);
-        g.fill(px2 - 2, py1 + cut, px2, py2 - cut, accent);
-    }
-
-    @Override
-    public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
-        super.render(g, mouseX, mouseY, delta);
-        int accent = ACCENT[Math.floorMod(Config.accent, ACCENT.length)];
-        g.drawString(font, "BOMBA MOD - " + TABS[tab], contentX(), py1 + 10, 0xFFFFFF);
-
-        if (tab == 0) {
-            if (!lines.isEmpty()) g.drawString(font, lines.get(0), px2 - 18 - font.width(lines.get(0)), contentY(0) + 4, 0xAAAAAA);
-            for (int i = 1; i < lines.size(); i++) g.drawString(font, lines.get(i), contentX(), contentY(0) + 20 + i * 12, 0xFFFFFF);
-            for (PlayerCard c : playerCards) {
-                g.fill(c.x(), c.y(), c.x() + c.w(), c.y() + c.h(), 0xFF18181E);
-                g.fill(c.x(), c.y(), c.x() + c.w(), c.y() + 1, 0xFF2A2A30);
-                ResourceLocation skin = c.info().getSkin().texture();
-                g.pose().pushPose();
-                g.pose().translate(c.x() + 6, c.y() + 6, 0);
-                g.pose().scale(2f, 2f, 1f);
-                g.blit(RenderType::guiTextured, skin, 0, 0, 8f, 8f, 8, 8, 64, 64);
-                g.blit(RenderType::guiTextured, skin, 0, 0, 40f, 8f, 8, 8, 64, 64);
-                g.pose().popPose();
-                g.drawString(font, c.info().getProfile().getName(), c.x() + 36, c.y() + 8, 0xFFFFFF);
-                g.drawString(font, c.extra(), c.x() + 36, c.y() + 20, 0xAAAAAA);
-            }
-        } else {
-            for (int i = 0; i < lines.size(); i++)
-                g.drawString(font, lines.get(i), contentX(), contentY(i), 0xFFFFFF);
-        }
-
-        g.drawString(font, SIGNATURE, px1 + 6, py2 + 10, 0xAAAAAA);
-
-        if (tab == 4) {
-            int sw = 24, gap = 6, startX = contentX(), y = contentY(0) + 10;
-            for (int i = 0; i < ACCENT.length; i++) {
-                int x = startX + i * (sw + gap);
-                g.fill(x, y, x + sw, y + sw, ACCENT[i]);
-                if (i == Config.accent) {
-                    g.fill(x - 2, y - 2, x + sw + 2, y, accent);
-                    g.fill(x - 2, y + sw, x + sw + 2, y + sw + 2, accent);
-                }
-            }
-            int cardY = y + sw + 28;
-            int cardW = (contentW() - 20) / 3, cardH = 46;
-            for (int i = 0; i < GUI_THEME_NAMES.length; i++) {
-                int x = startX + i * (cardW + 10);
-                boolean sel = i == Config.guiTheme;
-                g.fill(x, cardY, x + cardW, cardY + cardH, sel ? 0xFF222228 : 0xFF18181C);
-                if (sel) {
-                    g.fill(x, cardY, x + cardW, cardY + 2, accent);
-                    g.fill(x, cardY + cardH - 2, x + cardW, cardY + cardH, accent);
-                    g.fill(x, cardY, x + 2, cardY + cardH, accent);
-                    g.fill(x + cardW - 2, cardY, x + cardW, cardY + cardH, accent);
-                }
-                g.fill(x + 6, cardY + 6, x + 18, cardY + 18, GUI_THEME_TINT[i]);
-                g.drawString(font, GUI_THEME_NAMES[i], x + 6, cardY + 24, 0xFFFFFF);
-            }
-        }
-
-        if (tab == 5 && g_mapRect != null) {
-            int mx = g_mapRect[0], my = g_mapRect[1], mw = g_mapRect[2], mh = g_mapRect[3];
-            g.fill(mx, my, mx + mw, my + mh, 0xFF1A1A1E);
-            int cs = 16;
-            int[][] corners = {{mx, my}, {mx + mw - cs, my}, {mx, my + mh - cs}, {mx + mw - cs, my + mh - cs}};
-            for (int i = 0; i < 4; i++) {
-                g.fill(corners[i][0], corners[i][1], corners[i][0] + cs, corners[i][1] + cs,
-                    i == Config.notifCorner ? accent : 0xFF444448);
-            }
-        }
-
-        if (tab == 0 && popupTarget != null) {
-            PlayerInfo info = minecraft.getConnection().getPlayerInfo(popupTarget);
-            int cx = contentX() + contentW() / 2, cy = contentY(0) - 4;
-            if (info != null) {
-                ResourceLocation skin = info.getSkin().texture();
-                g.pose().pushPose();
-                g.pose().translate(cx - 16, cy - 10, 0);
-                g.pose().scale(2f, 2f, 1f);
-                g.blit(RenderType::guiTextured, skin, 0, 0, 8f, 8f, 8, 8, 64, 64);
-                g.blit(RenderType::guiTextured, skin, 0, 0, 40f, 8f, 8, 8, 64, 64);
-                g.pose().popPose();
-            }
-            g.drawCenteredString(font, popupTarget, cx, cy + 24, 0xFFFFFF);
-            g.drawCenteredString(font, "Wybierz akcję", cx, cy + 36, 0xAAAAAA);
-            long rem = cooldownUntil.getOrDefault(popupTarget, 0L) - System.currentTimeMillis();
-            if (rem > 0) {
-                g.drawCenteredString(font, "Atak na " + (rem / 1000 + 1) + " s", cx, cy + 72, 0xFF8888);
-            }
-        }
-    }
-
-    @Override
-    public boolean isPauseScreen() { return false; }
-}
